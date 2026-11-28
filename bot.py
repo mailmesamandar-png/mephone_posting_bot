@@ -10,7 +10,7 @@ assert len({r['id'] for r in PRICES}) == len(PRICES)
 MODELS = sorted({r['model'] for r in PRICES}, key=lambda x:(int(x.split()[1]),x))
 COLORS = ['WHITE','BLACK','BLUE','NATURAL','GOLD','SILVER','GREEN','PURPLE','PINK','RED','YELLOW','GRAY','ORANGE','Other']
 FIELDS = ['model','storage','sim','condition','battery','color','box','icloud','ready','price']
-TITLES = {'model':'Phone Model','storage':'Storage','sim':'SIM Type','condition':'Product Condition','battery':'Battery Health','color':'Color','box':'Box Availability','icloud':'iCloud Status','ready':'Ready and Clean Condition','price':'Price Confirmation'}
+TITLES = {'model':'Telefon modeli','storage':'Xotira','sim':'SIM turi','condition':'Telefon holati','battery':'Batareya holati','color':'Rang','box':'Karobka mavjudligi','icloud':'iCloud holati','ready':'Sotuvga tayyorligi','price':'Narxni tasdiqlash'}
 YESNO = ['Yes','No']
 TOKEN = os.getenv('TELEGRAM_BOT_TOKEN','')
 CHANNEL = os.getenv('TELEGRAM_CHANNEL_ID','')
@@ -63,6 +63,13 @@ def choices(d,field):
     if field=='price': return [str(r['id']) for r in candidates(d)]
     return []
 
+def answer_label(k,x):
+    labels = {'Standard':'Oddiy SIM','New':'Yangi','Used':'Ishlatilgan','Yes':'Ha','No':'Yo‘q','Other':'Boshqa','WHITE':'Oq','BLACK':'Qora','BLUE':'Ko‘k','NATURAL':'Tabiiy','GOLD':'Tilla','SILVER':'Kumush','GREEN':'Yashil','PURPLE':'Binafsha','PINK':'Pushti','RED':'Qizil','YELLOW':'Sariq','GRAY':'Kulrang','ORANGE':'To‘q sariq'}
+    if k=='battery' and x!='Other': return x+'%'
+    if k=='storage': return x+' GB'
+    if k=='box': return 'Mavjud' if x=='Yes' else 'Mavjud emas'
+    return labels.get(x,x)
+
 def price_label(r):
     return f"{r['source_label']} — \x24{r['cash']} | {r['m3']}/{r['m6']}/{r['m9']}/{r['m12']}"
 
@@ -73,18 +80,20 @@ def required(d):
 
 def set_field(d,k,v):
     if k=='storage' or k=='battery' or k=='price':
-        if not re.fullmatch(r'\d{1,3}',str(v)): raise ValueError('Enter a valid number.')
+        if not re.fullmatch(r'\d{1,3}',str(v)): raise ValueError('To‘g‘ri raqam kiriting.')
         v=int(v)
     if k=='model':
         v=next((m for m in MODELS if m.casefold()==str(v).strip().casefold()),None)
-        if v is None: raise ValueError('Select a listed model.')
-    if k=='storage' and str(v) not in choices(d,k): raise ValueError('Storage is not in the price list.')
-    if k in ('sim','condition','box','icloud','ready') and v not in choices(d,k): raise ValueError('Select a listed answer.')
-    if k=='battery' and not 1<=v<=100: raise ValueError('Enter battery health from 1 to 100.')
+        if v is None: raise ValueError('Ro‘yxatdan modelni tanlang.')
+    if k=='storage' and str(v) not in choices(d,k): raise ValueError('Bu xotira hajmi narxlar ro‘yxatida yo‘q.')
+    if k in ('sim','condition','box','icloud','ready') and v not in choices(d,k): raise ValueError('Ro‘yxatdagi javoblardan birini tanlang.')
+    if k=='battery' and not 1<=v<=100: raise ValueError('Batareya holatini 1 dan 100 gacha kiriting.')
     if k=='color':
         v=str(v).strip().upper()
-        if not re.fullmatch(r'[A-Z][A-Z -]{0,24}',v) or v in {'OTHER','UNKNOWN','NONE','NA','N/A','NOT KNOWN','NOT SURE','UNVERIFIED','UNREADABLE','NOT AVAILABLE','UNSURE'}: raise ValueError('Enter the actual color in English.')
-    if k=='price' and v not in {r['id'] for r in candidates(d)}: raise ValueError('Price record is not an exact match.')
+        uz_colors = {answer_label('color',x).upper():x for x in COLORS[:-1]}
+        v=uz_colors.get(v.replace("'","‘").replace("’","‘"),v)
+        if not re.fullmatch(r'[A-Z][A-Z -]{0,24}',v) or v in {'OTHER','UNKNOWN','NONE','NA','N/A','NOT KNOWN','NOT SURE','UNVERIFIED','UNREADABLE','NOT AVAILABLE','UNSURE'}: raise ValueError('Telefonning haqiqiy rangini kiriting (masalan, Oq yoki WHITE).')
+    if k=='price' and v not in {r['id'] for r in candidates(d)}: raise ValueError('Narx ushbu telefonga mos kelmaydi.')
     if k=='model' and d.get(k)!=v: d.pop('storage',None)
     if k in ('model','storage','sim','condition') and d.get(k)!=v: d.pop('price',None)
     d[k]=v
@@ -92,10 +101,10 @@ def set_field(d,k,v):
     d.pop('edit',None)
 
 def caption(d):
-    if required(d): raise ValueError('Missing fields.')
-    if d['icloud']!='Yes' or d['ready']!='Yes': raise ValueError('Product must be iCloud-free, clean and ready for this sales template.')
+    if required(d): raise ValueError('Ma’lumotlar to‘liq emas.')
+    if d['icloud']!='Yes' or d['ready']!='Yes': raise ValueError('Telefon iCloud’dan chiqarilgan, toza va sotuvga tayyor bo‘lishi kerak.')
     r=next((r for r in candidates(d) if r['id']==d['price']),None)
-    if not r: raise ValueError('Price mismatch.')
+    if not r: raise ValueError('Narx mos kelmadi.')
     color=html.escape(d['color'])
     box=d['box']=='Yes'
     s=(f"<b>{html.escape(d['model'])}</b>\n"
@@ -120,7 +129,7 @@ def caption(d):
        "📞 <b>Aloqa:</b> +998 55 000 17 17\n"
        "👨🏻‍💻@mephoneadmin\n👨🏻‍💻@ezoza_mephone\n👨🏻‍💻@gulhayo_mephone\n"
        "📍 <b>Manzil:</b>\n@mephonemanzil\nBERUNIY metro(ORZU Chorraxa)")
-    if len(re.sub(r'</?b>','',s))>1024: raise ValueError('Caption exceeds Telegram limit.')
+    if len(re.sub(r'</?b>','',s))>1024: raise ValueError('Post matni Telegram limitidan oshdi.')
     return s
 
 def extract(file_id):
@@ -166,26 +175,26 @@ def show(uid,d,edit_menu=False):
     d.pop('edit',None)
     k=required(d)
     if edit_menu:
-        d['stage']='edit'; items=[(TITLES[x],['edit',x]) for x in FIELDS]+[('Cancel Post',['cancel'])]
-        text='Edit Information\nSelect one field.'
+        d['stage']='edit'; items=[(TITLES[x],['edit',x]) for x in FIELDS]+[('Bekor qilish',['cancel'])]
+        text='Ma’lumotni tahrirlash\nO‘zgartirmoqchi bo‘lgan ma’lumotni tanlang.'
     elif k is not None:
         d['stage']='question';d['field']=k
         opts=choices(d,k)
-        items=[(price_label(next(r for r in PRICES if r['id']==int(x))) if k=='price' else ('Physical SIM' if k=='sim' and x=='Standard' else (x+'%' if k=='battery' and x!='Other' else x)),['answer',k,x]) for x in opts]
+        items=[(price_label(next(r for r in PRICES if r['id']==int(x))) if k=='price' else answer_label(k,x),['answer',k,x]) for x in opts]
         if k=='price' and not opts:
-            text='Price Confirmation\nNo exact price record. Edit product details or ask an administrator to update the price list.'
+            text='Narxni tasdiqlash\nMos narx topilmadi. Ma’lumotlarni tahrirlang yoki administratorga murojaat qiling.'
         else:
-            hints={'sim':'Physical SIM uses the unmarked (non-E-SIM) price-list row; select only if verified.', 'icloud':'Is the phone verified iCloud-free?', 'ready':'Is the phone verified clean and ready for sale?', 'price':'Verify that this exact price row applies to this product, including its condition. Amounts are cash | 3/6/9/12 months.'}
-            text=f"{TITLES[k]}\n{hints.get(k,'Select the verified answer.')}\nProgress: {round(100*sum(d.get(x) is not None for x in FIELDS)/len(FIELDS))}%"
-        items += [('Edit Information',['menu']),('Cancel Post',['cancel'])]
+            hints={'model':'Telefon modelini tanlang.', 'storage':'Xotira hajmini tanlang.', 'condition':'Telefon yangimi yoki ishlatilganmi?', 'battery':'Batareya foizini tanlang.', 'color':'Telefon rangini tanlang.', 'box':'Telefonning karobkasi mavjudmi?', 'sim':'Oddiy SIM uchun E-SIM belgisisiz narx qo‘llanadi. Faqat tekshirilgan javobni tanlang.', 'icloud':'Telefon iCloud’dan chiqarilganmi?', 'ready':'Telefon toza va sotuvga tayyormi?', 'price':'Narx telefon modeli va holatiga mosligini tekshiring. Naqd | 3/6/9/12 oylik to‘lovlar.'}
+            text=f"{TITLES[k]}\n{hints.get(k,'Tekshirilgan javobni tanlang.')}\nTayyorlik: {round(100*sum(d.get(x) is not None for x in FIELDS)/len(FIELDS))}%"
+        items += [('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
     else:
         try: post=caption(d)
         except ValueError as e:
-            d['stage']='blocked';text=str(e);items=[('Edit Information',['menu']),('Cancel Post',['cancel'])]
+            d['stage']='blocked';text=str(e);items=[('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
         else:
-            d['stage']='review';d['preview_hash']=hashlib.sha256(post.encode()).hexdigest();d['preview_channel']=CHANNEL;items=[('Approve & Publish',['approve']),('Edit Information',['menu']),('Cancel Post',['cancel'])]
+            d['stage']='review';d['preview_hash']=hashlib.sha256(post.encode()).hexdigest();d['preview_channel']=CHANNEL;items=[('Tasdiqlash va joylash',['approve']),('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
             kb=keyboard(d,items);save(uid,d)
-            tg('sendMessage',chat_id=uid,text='100% complete. Verify every field, price and fixed sales claim in the Uzbek preview before approval.')
+            tg('sendMessage',chat_id=uid,text='Ma’lumotlar 100% to‘ldirildi. Tasdiqlashdan oldin postdagi barcha ma’lumot, narx va savdo shartlarini tekshiring.')
             msg=tg('sendPhoto',chat_id=uid,photo=d['photo'],caption=post,parse_mode='HTML',reply_markup=kb)
             d['prompt_id']=msg['message_id'];save(uid,d);return
     kb=keyboard(d,items);save(uid,d)
@@ -200,10 +209,10 @@ def ask_edit(uid,d,k):
 def start_photo(uid,msg):
     old=load(uid)
     if old and old.get('stage') not in ('published','cancelled'):
-        tg('sendMessage',chat_id=uid,text='Finish or cancel your active draft first. Use /resume to reopen it.');return
+        tg('sendMessage',chat_id=uid,text='Avval joriy postni yakunlang yoki bekor qiling. Davom etish uchun /resume buyrug‘ini yuboring.');return
     d={'id':secrets.token_hex(6),'rev':0,'photo':msg['photo'][-1]['file_id'],'stage':'extracting'}
     save(uid,d)
-    tg('sendMessage',chat_id=uid,text='Reading product sticker. Unreadable information will be requested individually.')
+    tg('sendMessage',chat_id=uid,text='Telefon yorlig‘i o‘qilmoqda. Yetishmayotgan ma’lumotlar birma-bir so‘raladi.')
     try:
         values=extract(d['photo'])
         for k in ('model','storage','sim','condition','battery','color'):
@@ -213,19 +222,19 @@ def start_photo(uid,msg):
                 except (ValueError,TypeError):pass
     except Exception as e:
         LOG.warning('Vision extraction unavailable: %s',type(e).__name__)
-        tg('sendMessage',chat_id=uid,text='Automatic reading unavailable. Please select verified details manually.')
+        tg('sendMessage',chat_id=uid,text='Avtomatik o‘qish imkoni bo‘lmadi. Tekshirilgan ma’lumotlarni qo‘lda tanlang.')
     show(uid,d)
 
 def approve(uid,d):
     if d['stage']!='review':return
     post=caption(d)
     if d.get('preview_hash')!=hashlib.sha256(post.encode()).hexdigest() or d.get('preview_channel')!=CHANNEL:
-        tg('sendMessage',chat_id=uid,text='The price list or channel configuration changed. Review the updated preview.');show(uid,d);return
+        tg('sendMessage',chat_id=uid,text='Narxlar yoki kanal sozlamalari o‘zgardi. Yangilangan postni tekshiring.');show(uid,d);return
     if not CHANNEL:
-        tg('sendMessage',chat_id=uid,text='Channel is not configured. No post was published.');return
+        tg('sendMessage',chat_id=uid,text='Kanal sozlanmagan. Post joylanmadi.');return
     existing=DB.execute('SELECT state FROM publications WHERE draft_id=?',(d['id'],)).fetchone()
     if existing:
-        tg('sendMessage',chat_id=uid,text='This draft already has a publication record. Check the channel before any further action.');return
+        tg('sendMessage',chat_id=uid,text='Ushbu post uchun joylash yozuvi mavjud. Avval kanalni tekshiring.');return
     DB.execute('INSERT INTO publications VALUES (?,?,?,NULL)',(d['id'],uid,'publishing'));DB.commit()
     d['stage']='publishing';save(uid,d);retire(uid,d)
     try:
@@ -234,25 +243,25 @@ def approve(uid,d):
         LOG.warning('Publication outcome uncertain: %s',type(e).__name__)
         d['stage']='uncertain';save(uid,d)
         DB.execute('UPDATE publications SET state=? WHERE draft_id=?',('uncertain',d['id']));DB.commit()
-        tg('sendMessage',chat_id=uid,text='Publication not confirmed. Check the channel manually. No automatic retry will occur. Contact an administrator.');return
+        tg('sendMessage',chat_id=uid,text='Post joylangani tasdiqlanmadi. Kanalni tekshiring va administratorga murojaat qiling. Avtomatik takrorlanmaydi.');return
     DB.execute('UPDATE publications SET state=?,message_id=? WHERE draft_id=?',('published',result['message_id'],d['id']));DB.commit()
     d['stage']='published';save(uid,d)
-    tg('sendMessage',chat_id=uid,text='Published successfully. Send the next product photo.')
+    tg('sendMessage',chat_id=uid,text='Post muvaffaqiyatli joylandi. Keyingi telefon rasmini yuboring.')
 
 def callback(q):
     uid=q['from']['id']
     if uid not in ALLOWED or q.get('message',{}).get('chat',{}).get('type')!='private' or q['message']['chat']['id']!=uid:
-        tg('answerCallbackQuery',callback_query_id=q['id'],text='Access denied.');return
+        tg('answerCallbackQuery',callback_query_id=q['id'],text='Ruxsat yo‘q.');return
     d=load(uid)
     try:
         did,rev,idx=q.get('data','').split(':');idx=int(idx)
         assert d and did==d['id'] and int(rev)==d['rev'] and 0<=idx<len(d['buttons']) and d['stage'] not in ('published','cancelled','publishing','uncertain')
         action=d['buttons'][idx]
     except (ValueError,AssertionError,KeyError,TypeError):
-        tg('answerCallbackQuery',callback_query_id=q['id'],text='Expired button. Use /resume.');return
+        tg('answerCallbackQuery',callback_query_id=q['id'],text='Tugma eskirgan. /resume buyrug‘ini yuboring.');return
     tg('answerCallbackQuery',callback_query_id=q['id'])
     if action[0]=='cancel':
-        retire(uid,d);d['stage']='cancelled';save(uid,d);tg('sendMessage',chat_id=uid,text='Draft cancelled.')
+        retire(uid,d);d['stage']='cancelled';save(uid,d);tg('sendMessage',chat_id=uid,text='Post bekor qilindi.')
     elif action[0]=='menu':show(uid,d,True)
     elif action[0]=='edit':ask_edit(uid,d,action[1])
     elif action[0]=='approve':approve(uid,d)
@@ -261,7 +270,7 @@ def callback(q):
         if d.get('field')!=k or d['stage']!='question':return
         if v=='Other' and k in ('battery','color'):
             retire(uid,d);d['rev']+=1;d['buttons']=[];d['manual']=k;save(uid,d)
-            tg('sendMessage',chat_id=uid,text=f'{TITLES[k]}\nEnter the verified value.');return
+            tg('sendMessage',chat_id=uid,text=f'{TITLES[k]}\nTekshirilgan qiymatni kiriting.');return
         try:set_field(d,k,v)
         except ValueError as e:tg('sendMessage',chat_id=uid,text=str(e));return
         show(uid,d)
@@ -272,25 +281,25 @@ def handle(up):
     if not uid or m.get('chat',{}).get('type')!='private':return
     text=m.get('text','').strip()
     if uid not in ALLOWED:
-        if text=='/start':tg('sendMessage',chat_id=uid,text=f'Access is not enabled. Your Telegram user ID is {uid}. Ask the administrator.')
+        if text=='/start':tg('sendMessage',chat_id=uid,text=f'Ruxsat berilmagan. Telegram ID raqamingiz: {uid}. Administratorga murojaat qiling.')
         return
     d=load(uid)
-    if text=='/start':tg('sendMessage',chat_id=uid,text='Send a clear phone photo showing its sticker. Use /resume to reopen a draft or /cancel to cancel it.');return
+    if text=='/start':tg('sendMessage',chat_id=uid,text='Yorlig‘i aniq ko‘rinadigan telefon rasmini yuboring. Davom etish: /resume. Bekor qilish: /cancel.');return
     if text=='/resume':
         if d and d['stage'] not in ('published','cancelled','publishing','uncertain'):show(uid,d)
-        else:tg('sendMessage',chat_id=uid,text='No editable draft. Check any uncertain publication with your administrator.')
+        else:tg('sendMessage',chat_id=uid,text='Tahrirlanadigan post yo‘q. Joylash holatini administrator bilan tekshiring.')
         return
     if text=='/cancel':
         if d and d['stage'] not in ('publishing','uncertain','published'):
-            retire(uid,d);d['stage']='cancelled';save(uid,d);tg('sendMessage',chat_id=uid,text='Draft cancelled.')
-        else:tg('sendMessage',chat_id=uid,text='No cancellable draft.')
+            retire(uid,d);d['stage']='cancelled';save(uid,d);tg('sendMessage',chat_id=uid,text='Post bekor qilindi.')
+        else:tg('sendMessage',chat_id=uid,text='Bekor qilinadigan post yo‘q.')
         return
     if m.get('photo'):return start_photo(uid,m)
     if d and d.get('manual') and d['stage']=='question':
         try:set_field(d,d['manual'],text)
         except ValueError as e:tg('sendMessage',chat_id=uid,text=str(e));return
         show(uid,d);return
-    tg('sendMessage',chat_id=uid,text='Send a photo or select the current question button. Use /resume if necessary.')
+    tg('sendMessage',chat_id=uid,text='Rasm yuboring yoki joriy savol tugmasini tanlang. Zarur bo‘lsa /resume buyrug‘ini yuboring.')
 
 def main():
     if not TOKEN:raise SystemExit('Set TELEGRAM_BOT_TOKEN in Railway.')
