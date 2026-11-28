@@ -623,7 +623,30 @@ def callback(q):
 
 START_POST_BUTTON = 'Post yaratishni boshlash'
 QUEUE_BUTTON = 'Postlar navbati'
-MAIN_KEYBOARD = {'keyboard': [[{'text': START_POST_BUTTON}], [{'text': QUEUE_BUTTON}]], 'resize_keyboard': True, 'is_persistent': True}
+STOP_BUTTON = 'Barcha jarayonlarni to‘xtatish'
+MAIN_KEYBOARD = {'keyboard': [[{'text': START_POST_BUTTON}], [{'text': QUEUE_BUTTON}], [{'text': STOP_BUTTON}]], 'resize_keyboard': True, 'is_persistent': True}
+
+def stop_all(uid):
+    retired=[]
+    with DB:
+        # Cancel all outstanding work, including work from the other authorized account.
+        pending=DB.execute("UPDATE photo_inbox SET state='cancelled' WHERE state='pending'").rowcount
+        queued=DB.execute("UPDATE publications SET state='cancelled' WHERE state='queued'").rowcount
+        DB.execute("UPDATE photo_inbox SET state='cancelled' WHERE state='queued' AND seq IN (SELECT CAST(json_extract(q.data,'$.inbox_seq') AS INTEGER) FROM approved_queue q JOIN publications p ON p.draft_id=q.draft_id WHERE p.state='cancelled')")
+        active=0
+        for owner,raw in DB.execute('SELECT uid,data FROM drafts').fetchall():
+            d=json.loads(raw)
+            if d.get('stage') in FINISHED_DRAFT_STAGES: continue
+            d['stage']='cancelled'
+            finish_inbox(d,'cancelled')
+            DB.execute('UPDATE drafts SET data=? WHERE uid=?',(json.dumps(d,ensure_ascii=False),owner))
+            retired.append((owner,d))
+            active+=1
+        # Orphaned started entries must not survive a stop request.
+        DB.execute("UPDATE photo_inbox SET state='cancelled' WHERE state='started'")
+    for owner,d in retired:retire(owner,d)
+    LOG.info('All unfinished work cancelled: pending=%d queued=%d active=%d',pending,queued,active)
+    notify(uid,f'Barcha jarayonlar to‘xtatildi. {pending+queued+active} ta tugallanmagan post bekor qilindi. Joylangan postlar o‘zgarmadi.')
 
 def handle(up):
     if 'callback_query' in up:return callback(up['callback_query'])
@@ -633,6 +656,7 @@ def handle(up):
     if uid not in ALLOWED:
         if text=='/start':tg('sendMessage',chat_id=uid,text=f'Ruxsat berilmagan. Telegram ID raqamingiz: {uid}. Administratorga murojaat qiling.')
         return
+    if text in ('/stopall',STOP_BUTTON):return stop_all(uid)
     if text in ('/queue',QUEUE_BUTTON,'/resume'):return queue_summary(uid)
     if text in ('/start',START_POST_BUTTON):
         tg('sendMessage',chat_id=uid,text='Bir yoki bir nechta telefon rasmini yuboring. Bot barcha postlarni avtomatik tayyorlaydi va joylaydi. Tasdiqlash shart emas.',reply_markup=MAIN_KEYBOARD)
@@ -653,16 +677,22 @@ def main():
     tg('deleteWebhook',drop_pending_updates=False)
     LOG.info('MePhone polling started; authorized users: %d; price records: %d; queue interval: %d seconds',len(ALLOWED),len(PRICES),POST_INTERVAL_SECONDS)
     row=DB.execute("SELECT val FROM meta WHERE key='offset'").fetchone();offset=int(row[0]) if row else 0
+    did_work=False
     while True:
         try:
+            # Consume pending commands before attempting publication. Drain immediately
+            # after image processing too, so a stop received during recognition cancels it.
+            while True:
+                updates=tg('getUpdates',offset=offset,timeout=0 if did_work else 5,allowed_updates=['message','callback_query'])
+                for up in updates:
+                    try:handle(up)
+                    except Exception as e:LOG.warning('Update processing failed: %s',type(e).__name__)
+                    offset=up['update_id']+1
+                    DB.execute("INSERT OR REPLACE INTO meta VALUES ('offset',?)",(str(offset),));DB.commit()
+                if len(updates)<100:break
+                did_work=True
             publish_due()
             did_work=process_next_photo()
-            publish_due()
-            for up in tg('getUpdates',offset=offset,timeout=0 if did_work else 5,allowed_updates=['message','callback_query']):
-                try:handle(up)
-                except Exception as e:LOG.warning('Update processing failed: %s',type(e).__name__)
-                offset=up['update_id']+1
-                DB.execute("INSERT OR REPLACE INTO meta VALUES ('offset',?)",(str(offset),));DB.commit()
         except Exception as e:
             LOG.warning('Polling error: %s',type(e).__name__);time.sleep(5)
 
