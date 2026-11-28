@@ -548,7 +548,7 @@ def caption(d):
     r=next((r for r in candidates(d) if r['id']==d['price']),None)
     if not r: raise ValueError('Narx mos kelmadi.')
     color=html.escape(d.get('color',''))
-    battery_note=' (taxminiy, tasdiqlanmagan)' if d.get('battery_estimated') else ''
+    battery_line='' if d.get('battery_estimated') else f"🔋 <b>Batareya holati:</b> {d['battery']}%\n"
     color_note=''
     color_line=f'🎨 <b>Rang:</b> {color}{color_note}\n'
     box=d['box']=='Yes'
@@ -556,8 +556,7 @@ def caption(d):
        f"💾 <b>Xotira:</b> {d['storage']}GB\n"
        +('📶 <b>SIM turi:</b> E-SIM\n' if d['sim']=='E-SIM' else '')+
 
-       f"🔋 <b>Batareya holati:</b> {d['battery']}%{battery_note}\n"
-       +color_line+
+       battery_line+color_line+
 
        f"📦 <b>Komplekt:</b> {'Karobka mavjud' if box else 'Karobka mavjud emas'}\n"
        f"💵 <b>Narxi:</b> {r['cash']}$\n"
