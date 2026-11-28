@@ -275,6 +275,9 @@ def callback(q):
         except ValueError as e:tg('sendMessage',chat_id=uid,text=str(e));return
         show(uid,d)
 
+START_POST_BUTTON = 'Post yaratishni boshlash'
+MAIN_KEYBOARD = {'keyboard': [[{'text': START_POST_BUTTON}]], 'resize_keyboard': True, 'is_persistent': True}
+
 def handle(up):
     if 'callback_query' in up:return callback(up['callback_query'])
     m=up.get('message',{});uid=m.get('from',{}).get('id')
@@ -284,7 +287,14 @@ def handle(up):
         if text=='/start':tg('sendMessage',chat_id=uid,text=f'Ruxsat berilmagan. Telegram ID raqamingiz: {uid}. Administratorga murojaat qiling.')
         return
     d=load(uid)
-    if text=='/start':tg('sendMessage',chat_id=uid,text='Yorlig‘i aniq ko‘rinadigan telefon rasmini yuboring. Davom etish: /resume. Bekor qilish: /cancel.');return
+    if text in ('/start', START_POST_BUTTON):
+        if d and d.get('stage') in ('publishing','uncertain'):
+            tg('sendMessage',chat_id=uid,text='Avvalgi postning joylash holatini administrator bilan tekshiring.',reply_markup=MAIN_KEYBOARD)
+        elif d and d.get('stage') not in ('published','cancelled'):
+            tg('sendMessage',chat_id=uid,text='Yakunlanmagan post mavjud. Davom etish: /resume. Bekor qilish: /cancel.',reply_markup=MAIN_KEYBOARD)
+        else:
+            tg('sendMessage',chat_id=uid,text='Post yaratish uchun yorlig‘i aniq ko‘rinadigan telefon rasmini yuboring.',reply_markup=MAIN_KEYBOARD)
+        return
     if text=='/resume':
         if d and d['stage'] not in ('published','cancelled','publishing','uncertain'):show(uid,d)
         else:tg('sendMessage',chat_id=uid,text='Tahrirlanadigan post yo‘q. Joylash holatini administrator bilan tekshiring.')
