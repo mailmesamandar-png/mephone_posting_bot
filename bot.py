@@ -229,6 +229,13 @@ def show(uid,d,edit_menu=False):
     d['rev']+=1
     d.pop('manual',None)
     d.pop('edit',None)
+    # All five payment amounts come from the same verified schedule row.
+    # Do not ask employees to re-enter prices when exactly one row matches.
+    if not edit_menu and required(d)=='price':
+        matches=candidates(d)
+        if len(matches)==1:
+            set_field(d,'price',matches[0]['id'])
+            LOG.info('Price schedule matched: record %d',matches[0]['id'])
     k=required(d)
     if edit_menu:
         d['stage']='edit'; items=[(TITLES[x],['edit',x]) for x in FIELDS]+[('Bekor qilish',['cancel'])]
