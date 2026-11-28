@@ -457,7 +457,9 @@ def ask_edit(uid,d,k):
 
 def start_photo(uid,msg):
     old=load(uid)
-    if old and old.get('stage') not in ('published','cancelled'):
+    if old and old.get('stage')=='blocked':
+        retire(uid,old)
+    elif old and old.get('stage') not in ('published','cancelled'):
         tg('sendMessage',chat_id=uid,text='Avval joriy postni yakunlang yoki bekor qiling. Davom etish uchun /resume buyrug‘ini yuboring.');return
     d={'id':secrets.token_hex(6),'rev':0,'photo':msg['photo'][-1]['file_id'],'stage':'extracting','policy':POLICY_VERSION,**STORE_DEFAULTS}
     save(uid,d)
