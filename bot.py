@@ -1,4 +1,4 @@
-"""MePhone V1: single-worker Telegram polling, explicit review before publication."""
+"""MePhone: unattended photo processing and durable, rate-limited publication."""
 import os, json, re, time, sqlite3, secrets, base64, logging, html, hashlib
 from pathlib import Path
 import requests
@@ -151,7 +151,7 @@ FACTORY_COLORS = {
 assert set(MODELS) == set(FACTORY_COLORS)
 POLICY_VERSION = 2
 STORE_DEFAULTS = {'condition':'Used','box':'Yes','icloud':'Yes','ready':'Yes'}
-QUESTION_FIELDS = ('model','color')
+QUESTION_FIELDS = ()
 FIELDS = ['model','storage','battery','sim','color','condition','box','icloud','ready','price']
 TITLES = {'model':'Telefon modeli','storage':'Xotira','sim':'SIM turi','condition':'Telefon holati','battery':'Batareya holati','color':'Rang','box':'Karobka mavjudligi','icloud':'iCloud holati','ready':'Sotuvga tayyorligi','price':'Narxni tasdiqlash'}
 YESNO = ['Yes','No']
@@ -162,7 +162,7 @@ AI_KEY = os.getenv('OPENAI_API_KEY','')
 AI_MODEL = os.getenv('OPENAI_VISION_MODEL','gpt-4.1-mini')
 DB = None
 POST_INTERVAL_SECONDS = 900
-FINISHED_DRAFT_STAGES = ('queued','published','cancelled')
+FINISHED_DRAFT_STAGES = ('queued','published','cancelled','skipped','publishing','uncertain')
 
 class TelegramError(Exception): pass
 
@@ -186,6 +186,11 @@ def init_db(path):
     DB.execute('CREATE TABLE IF NOT EXISTS approved_queue (seq INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT UNIQUE NOT NULL, uid INTEGER NOT NULL, data TEXT NOT NULL, approved_at REAL NOT NULL)')
     DB.commit()
     recover_publications()
+    with DB:
+        if not DB.execute("SELECT 1 FROM meta WHERE key='automatic_queue_v1'").fetchone():
+            if not DB.execute("SELECT 1 FROM publications WHERE state IN ('published','uncertain') LIMIT 1").fetchone():
+                DB.execute("DELETE FROM meta WHERE key='last_publication_time'")
+            DB.execute("INSERT INTO meta VALUES ('automatic_queue_v1','1')")
 
 def load(uid):
     row = DB.execute('SELECT data FROM drafts WHERE uid=?',(uid,)).fetchone()
@@ -332,8 +337,8 @@ def caption(d):
     box=d['box']=='Yes'
     s=(f"<b>{html.escape(d['model'])}</b>\n"
        f"💾 <b>Xotira:</b> {d['storage']}GB\n"
-       f"📶 <b>SIM turi:</b> {'E-SIM' if d['sim']=='E-SIM' else 'Oddiy SIM'}\n"
-       f"📱 <b>Holati:</b> {'Yangi' if d['condition']=='New' else 'Ishlatilgan'}\n"
+       +('📶 <b>SIM turi:</b> E-SIM\n' if d['sim']=='E-SIM' else '')+
+
        f"🔋 <b>Batareya holati:</b> {d['battery']}%\n"
        f"🎨 <b>Rang:</b> {color}\n"
        f"📦 <b>Komplekt:</b> {'Karobka mavjud' if box else 'Karobka mavjud emas'}\n"
@@ -386,79 +391,10 @@ def extract(file_id):
     chunks=[c['text'] for item in r.json().get('output',[]) for c in item.get('content',[]) if c.get('type')=='output_text']
     return json.loads(''.join(chunks))
 
-def keyboard(d,items):
-    d['buttons']=[a for _,a in items]
-    rows=[]; row=[]
-    columns=4 if d.get('stage')=='question' and d.get('field')=='battery' else 2 if d.get('stage')=='question' and d.get('field') in ('color','storage','sim','condition','box','icloud','ready') else 1
-    for i,(label,action) in enumerate(items):
-        b={'text':label,'callback_data':f"{d['id']}:{d['rev']}:{i}"}
-        if action[0]!='answer':
-            if row: rows.append(row);row=[]
-            rows.append([b]);continue
-        row.append(b)
-        if len(row)==columns:rows.append(row);row=[]
-    if row:rows.append(row)
-    return {'inline_keyboard':rows}
-
 def retire(uid,d):
     if d.get('prompt_id'):
         try: tg('editMessageReplyMarkup',chat_id=uid,message_id=d['prompt_id'],reply_markup={'inline_keyboard':[]})
         except Exception: pass
-
-def show(uid,d,edit_menu=False):
-    retire(uid,d)
-    d['rev']+=1
-    d.pop('manual',None)
-    d.pop('edit',None)
-    if d.get('policy')!=POLICY_VERSION:
-        d['stage']='blocked'
-        items=[('Bekor qilish',['cancel'])]
-        text='Bot yangilandi. Eski postni bekor qilib, telefon rasmini qayta yuboring.'
-    else:
-        apply_store_policy(d)
-        k=required(d)
-        if d.get('inventory_conflict'):
-            d['stage']='blocked'
-            items=[('Bekor qilish',['cancel'])]
-            text='Yorliqda NEW yozuvi bor. Do‘kon qoidasi bo‘yicha faqat ishlatilgan telefonlar joylanadi.'
-        elif edit_menu:
-            d['stage']='edit'
-            items=[(TITLES[x],['edit',x]) for x in QUESTION_FIELDS]+[('Bekor qilish',['cancel'])]
-            text='Ma’lumotni tahrirlash\nModel yoki rangni tanlang. Boshqa ma’lumot xato bo‘lsa, postni bekor qilib yangi rasm yuboring.'
-        elif k in QUESTION_FIELDS:
-            d['stage']='question';d['field']=k
-            items=[(answer_label(k,x),['answer',k,x]) for x in choices(d,k)]
-            hints={'model':'Model aniq o‘qilmadi. Telefon modelini tanlang.', 'color':'Rangni aniq ajratib bo‘lmadi. Ushbu modelning zavod rangini tanlang.'}
-            text=f"{TITLES[k]}\n{hints[k]}\nTayyorlik: {round(100*sum(d.get(x) is not None for x in FIELDS)/len(FIELDS))}%"
-            items += [('Bekor qilish',['cancel'])]
-        elif k is not None:
-            d['stage']='blocked'
-            hints={'storage':'Xotira aniq o‘qilmadi yoki narxlar ro‘yxatida yo‘q. Yorlig‘i aniq ko‘rinadigan rasm yuboring.', 'battery':'Batareya foizi aniq o‘qilmadi. Yorlig‘i aniq ko‘rinadigan rasm yuboring.', 'sim':'SIM belgisi bor-yo‘qligini tekshirib bo‘lmadi. Yorlig‘i aniq ko‘rinadigan rasm yuboring.', 'price':'Mos yagona narx topilmadi. Narxlar ro‘yxatini administrator tekshirishi kerak.'}
-            text=f"{TITLES[k]}\n{hints.get(k,'Ma’lumot yetishmayapti. Yangi rasm yuboring.')}"
-            items=[('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
-        else:
-            k=None
-            try: post=caption(d)
-            except ValueError as e:
-                d['stage']='blocked';text=str(e);items=[('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
-            else:
-                d['stage']='review';d['preview_hash']=hashlib.sha256(post.encode()).hexdigest();d['preview_channel']=CHANNEL;items=[('Tasdiqlash va joylash',['approve']),('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
-                kb=keyboard(d,items);save(uid,d)
-                tg('sendMessage',chat_id=uid,text='Ma’lumotlar 100% to‘ldirildi. Tasdiqlashdan oldin postdagi barcha ma’lumot, narx va savdo shartlarini tekshiring.')
-                msg=tg('sendPhoto',chat_id=uid,photo=d['photo'],caption=post,parse_mode='HTML',reply_markup=kb)
-                d['prompt_id']=msg['message_id'];save(uid,d);return
-    kb=keyboard(d,items);save(uid,d)
-    msg=tg('sendMessage',chat_id=uid,text=text,reply_markup=kb);d['prompt_id']=msg['message_id'];save(uid,d)
-
-def ask_edit(uid,d,k):
-    if k not in QUESTION_FIELDS: return
-    if k=='model':
-        if d.get('storage') is not None: d['observed_storage']=d['storage']
-        d.pop('storage',None)
-        d.pop('color',None)
-        d.pop('price',None)
-    d.pop(k,None)
-    show(uid,d)
 
 def notify(uid,text):
     try: tg('sendMessage',chat_id=uid,text=text)
@@ -471,33 +407,74 @@ def enqueue_photo(uid,msg):
     DB.commit()
     if cur.rowcount:
         count=DB.execute("SELECT COUNT(*) FROM photo_inbox WHERE uid=? AND state='pending'",(uid,)).fetchone()[0]
-        notify(uid,f'Rasm navbatga qo‘shildi. Ko‘rib chiqish navbatida: {count} ta.')
+        notify(uid,f'Rasm navbatga qo‘shildi. Qayta ishlash navbatida: {count} ta.')
+
+def finish_inbox(d,state):
+    if d.get('inbox_seq') is not None:
+        DB.execute('UPDATE photo_inbox SET state=? WHERE seq=?',(state,d['inbox_seq']))
+
+def skip_draft(uid,d,reason):
+    d['stage']='skipped'
+    d['skip_reason']=reason
+    with DB:
+        finish_inbox(d,'skipped')
+        DB.execute('INSERT OR REPLACE INTO drafts VALUES (?,?)',(uid,json.dumps(d,ensure_ascii=False)))
+    retire(uid,d)
+    LOG.info('Product skipped: %s',reason)
+    notify(uid,f"{d.get('model') or 'Telefon'} — post o‘tkazib yuborildi: {reason}. Keyingi rasm qayta ishlanadi.")
+
+def queue_automatic(uid,d):
+    if not CHANNEL:
+        skip_draft(uid,d,'kanal sozlanmagan');return
+    try:
+        apply_store_policy(d)
+        post=caption(d)
+    except (ValueError,KeyError,TypeError):
+        reason='ma’lumotlar yoki narx mos emas'
+        if d.get('inventory_conflict'): reason='yorliqda NEW yozuvi bor'
+        elif required(d): reason=f"{TITLES[required(d)]} aniq emas yoki mos narx topilmadi"
+        skip_draft(uid,d,reason);return
+    d.update(stage='queued',preview_channel=CHANNEL,preview_hash=hashlib.sha256(post.encode()).hexdigest(),automatic=True)
+    with DB:
+        # An interrupted worker may revisit this item; never insert a second publication.
+        cur=DB.execute('INSERT OR IGNORE INTO publications VALUES (?,?,?,NULL)',(d['id'],uid,'queued'))
+        if cur.rowcount:
+            DB.execute('INSERT INTO approved_queue(draft_id,uid,data,approved_at) VALUES (?,?,?,?)',(d['id'],uid,json.dumps(d,ensure_ascii=False),time.time()))
+        finish_inbox(d,'queued')
+        DB.execute('INSERT OR REPLACE INTO drafts VALUES (?,?)',(uid,json.dumps(d,ensure_ascii=False)))
+    retire(uid,d)
 
 def process_draft(uid,d):
-    notify(uid,'Telefon yorlig‘i o‘qilmoqda.')
     try:
         values=extract(d['photo'])
         apply_extracted(d,values)
-        save(uid,d)
         LOG.info('Sticker recognition accepted fields: %s', ','.join(k for k in FIELDS if d.get(k) is not None))
     except Exception as e:
         LOG.warning('Vision extraction unavailable: %s',type(e).__name__)
-        notify(uid,'Avtomatik o‘qish imkoni bo‘lmadi. Postni bekor qilib, aniqroq rasm yuboring.')
-    show(uid,d)
+        skip_draft(uid,d,'rasmni avtomatik o‘qib bo‘lmadi')
+        return
+    queue_automatic(uid,d)
 
 def process_next_photo():
-    # Recover an interrupted extraction, otherwise start one pending photo.
-    for uid,raw in DB.execute('SELECT uid,data FROM drafts').fetchall():
+    # Older unfinished drafts no longer require input or approval; re-read the
+    # original photo once, retaining its ID to prevent duplicate publication.
+    for uid,raw in DB.execute('SELECT uid,data FROM drafts ORDER BY uid').fetchall():
         d=json.loads(raw)
-        if uid in ALLOWED and d.get('stage')=='extracting' and d.get('policy')==POLICY_VERSION:
-            process_draft(uid,d)
-            return True
+        if uid not in ALLOWED or d.get('stage') in FINISHED_DRAFT_STAGES: continue
+        if DB.execute('SELECT 1 FROM publications WHERE draft_id=?',(d['id'],)).fetchone():
+            d['stage']='queued';save(uid,d);continue
+        retire(uid,d)
+        d={k:d[k] for k in ('id','photo','inbox_seq') if k in d}
+        d.update(rev=0,stage='extracting',policy=POLICY_VERSION,**STORE_DEFAULTS)
+        save(uid,d)
+        process_draft(uid,d)
+        return True
     rows=DB.execute("SELECT seq,uid,photo FROM photo_inbox WHERE state='pending' ORDER BY seq").fetchall()
     for seq,uid,photo in rows:
-        if uid not in ALLOWED: continue
-        old=load(uid)
-        if old and old.get('stage') not in FINISHED_DRAFT_STAGES: continue
-        d={'id':secrets.token_hex(6),'rev':0,'photo':photo,'stage':'extracting','policy':POLICY_VERSION,**STORE_DEFAULTS}
+        if uid not in ALLOWED:
+            with DB: DB.execute("UPDATE photo_inbox SET state='cancelled' WHERE seq=?",(seq,))
+            continue
+        d={'id':secrets.token_hex(6),'rev':0,'photo':photo,'inbox_seq':seq,'stage':'extracting','policy':POLICY_VERSION,**STORE_DEFAULTS}
         with DB:
             DB.execute("UPDATE photo_inbox SET state='started' WHERE seq=?",(seq,))
             DB.execute('INSERT OR REPLACE INTO drafts VALUES (?,?)',(uid,json.dumps(d,ensure_ascii=False)))
@@ -524,9 +501,7 @@ def recover_publications():
                 if d and d.get('id')==draft_id and d.get('stage')=='publishing':
                     d['stage']='uncertain'
                     DB.execute('UPDATE drafts SET data=? WHERE uid=?',(json.dumps(d,ensure_ascii=False),uid))
-        elif not last_publication_time() and DB.execute("SELECT 1 FROM publications WHERE state IN ('published','uncertain') LIMIT 1").fetchone():
-            # Old bot versions did not store send times. Apply one conservative cooldown.
-            write_publication_time(time.time())
+        # Do not manufacture a publication timestamp or impose a startup delay.
     for draft_id,uid in interrupted:
         if uid in ALLOWED: notify(uid,'Oldingi postning joylash holati noma’lum. Kanalni tekshiring. Avtomatik qayta yuborilmaydi.')
 
@@ -535,10 +510,11 @@ def queue_summary(uid):
     approved=DB.execute("SELECT COUNT(*) FROM approved_queue q JOIN publications p ON p.draft_id=q.draft_id WHERE p.state='queued'").fetchone()[0]
     d=load(uid)
     active=int(bool(d and d.get('stage') not in FINISHED_DRAFT_STAGES))
-    notify(uid,f'Ko‘rib chiqish navbatida: {waiting} ta.\nJoriy post: {active} ta.\nKanalga joylash navbatida (barcha foydalanuvchilar): {approved} ta.\nPostlar orasida kamida 15 daqiqa.')
+    notify(uid,f'Qayta ishlash navbatida: {waiting} ta.\nJoriy post: {active} ta.\nKanalga joylash navbatida (barcha foydalanuvchilar): {approved} ta.\nPostlar orasida kamida 15 daqiqa.')
 
 def publish_due():
-    if time.time() < last_publication_time()+POST_INTERVAL_SECONDS: return
+    last=last_publication_time()
+    if last and time.time() < last+POST_INTERVAL_SECONDS: return
     row=DB.execute("SELECT q.draft_id,q.uid,q.data FROM approved_queue q JOIN publications p ON p.draft_id=q.draft_id WHERE p.state='queued' ORDER BY q.seq LIMIT 1").fetchone()
     if not row: return
     draft_id,uid,raw=row
@@ -546,12 +522,12 @@ def publish_due():
     try:
         apply_store_policy(d)
         post=caption(d)
-        valid=(uid in ALLOWED and CHANNEL and d.get('preview_channel')==CHANNEL and d.get('preview_hash')==hashlib.sha256(post.encode()).hexdigest())
+        valid=(uid in ALLOWED and CHANNEL and d.get('preview_channel')==CHANNEL)
     except (ValueError,KeyError,TypeError):
         valid=False
     if not valid:
         with DB: DB.execute("UPDATE publications SET state='invalidated' WHERE draft_id=?",(draft_id,))
-        if uid in ALLOWED: notify(uid,'Navbatdagi post bekor qilindi: narx, kanal yoki ma’lumotlar o‘zgargan. Rasmni qayta yuboring va tasdiqlang.')
+        if uid in ALLOWED: notify(uid,'Navbatdagi post o‘tkazib yuborildi: narx, kanal yoki ma’lumotlar mos emas.')
         return
     # Claim durably before calling Telegram; there is no automatic retry.
     with DB:
@@ -573,56 +549,9 @@ def publish_due():
     LOG.info('Queued post published; next slot after %d seconds',POST_INTERVAL_SECONDS)
     notify(uid,f"{d['model']} — post muvaffaqiyatli joylandi.")
 
-def approve(uid,d):
-    if d['stage']!='review':return
-    if d.get('policy')!=POLICY_VERSION:
-        show(uid,d);return
-    apply_store_policy(d)
-    try: post=caption(d)
-    except ValueError:
-        show(uid,d);return
-    if d.get('preview_hash')!=hashlib.sha256(post.encode()).hexdigest() or d.get('preview_channel')!=CHANNEL:
-        notify(uid,'Narxlar yoki kanal sozlamalari o‘zgardi. Yangilangan postni tekshiring.');show(uid,d);return
-    if not CHANNEL:
-        notify(uid,'Kanal sozlanmagan. Post joylanmadi.');return
-    if DB.execute('SELECT 1 FROM publications WHERE draft_id=?',(d['id'],)).fetchone():
-        notify(uid,'Ushbu post avval tasdiqlangan.');return
-    d['stage']='queued'
-    with DB:
-        DB.execute('INSERT INTO publications VALUES (?,?,?,NULL)',(d['id'],uid,'queued'))
-        DB.execute('INSERT INTO approved_queue(draft_id,uid,data,approved_at) VALUES (?,?,?,?)',(d['id'],uid,json.dumps(d,ensure_ascii=False),time.time()))
-        DB.execute('INSERT OR REPLACE INTO drafts VALUES (?,?)',(uid,json.dumps(d,ensure_ascii=False)))
-    retire(uid,d)
-    notify(uid,'Post tasdiqlandi va joylash navbatiga qo‘shildi. Postlar orasida kamida 15 daqiqa.')
-
 def callback(q):
-    uid=q['from']['id']
-    if uid not in ALLOWED or q.get('message',{}).get('chat',{}).get('type')!='private' or q['message']['chat']['id']!=uid:
-        tg('answerCallbackQuery',callback_query_id=q['id'],text='Ruxsat yo‘q.');return
-    d=load(uid)
-    try:
-        did,rev,idx=q.get('data','').split(':');idx=int(idx)
-        assert d and did==d['id'] and int(rev)==d['rev'] and 0<=idx<len(d['buttons']) and d['stage'] not in ('queued','published','cancelled','publishing','uncertain')
-        action=d['buttons'][idx]
-    except (ValueError,AssertionError,KeyError,TypeError):
-        tg('answerCallbackQuery',callback_query_id=q['id'],text='Tugma eskirgan. /resume buyrug‘ini yuboring.');return
-    tg('answerCallbackQuery',callback_query_id=q['id'])
-    if d.get('policy')!=POLICY_VERSION and action[0]!='cancel':
-        show(uid,d);return
-    if action[0]=='cancel':
-        retire(uid,d);d['stage']='cancelled';save(uid,d);tg('sendMessage',chat_id=uid,text='Post bekor qilindi.')
-    elif action[0]=='menu':show(uid,d,True)
-    elif action[0]=='edit':ask_edit(uid,d,action[1])
-    elif action[0]=='approve':approve(uid,d)
-    elif action[0]=='answer':
-        k,v=action[1:]
-        if k not in QUESTION_FIELDS or d.get('field')!=k or d['stage']!='question':return
-        if v=='Other' and k in ('battery','color'):
-            retire(uid,d);d['rev']+=1;d['buttons']=[];d['manual']=k;save(uid,d)
-            tg('sendMessage',chat_id=uid,text=f'{TITLES[k]}\nTekshirilgan qiymatni kiriting.');return
-        try:set_field(d,k,v)
-        except ValueError as e:tg('sendMessage',chat_id=uid,text=str(e));return
-        show(uid,d)
+    # Buttons from previous versions must not affect automatic queue items.
+    tg('answerCallbackQuery',callback_query_id=q['id'],text='Bot avtomatik ishlaydi. Rasm yuborish kifoya.')
 
 START_POST_BUTTON = 'Post yaratishni boshlash'
 QUEUE_BUTTON = 'Postlar navbati'
@@ -636,31 +565,19 @@ def handle(up):
     if uid not in ALLOWED:
         if text=='/start':tg('sendMessage',chat_id=uid,text=f'Ruxsat berilmagan. Telegram ID raqamingiz: {uid}. Administratorga murojaat qiling.')
         return
-    d=load(uid)
-    if text in ('/queue', QUEUE_BUTTON):return queue_summary(uid)
-    if text in ('/start', START_POST_BUTTON):
-        if d and d.get('stage') in ('publishing','uncertain'):
-            tg('sendMessage',chat_id=uid,text='Avvalgi postning joylash holatini administrator bilan tekshiring.',reply_markup=MAIN_KEYBOARD)
-        elif d and d.get('stage') not in FINISHED_DRAFT_STAGES:
-            tg('sendMessage',chat_id=uid,text='Joriy postni tasdiqlang yoki bekor qiling. Yangi telefon rasmlarini hozir ham yuborishingiz mumkin. Davom etish: /resume.',reply_markup=MAIN_KEYBOARD)
-        else:
-            tg('sendMessage',chat_id=uid,text='Yorlig‘i aniq ko‘rinadigan bir yoki bir nechta telefon rasmini yuboring. Har bir rasm — alohida post.',reply_markup=MAIN_KEYBOARD)
-        return
-    if text=='/resume':
-        if d and d['stage'] not in ('queued','published','cancelled','publishing','uncertain'):show(uid,d)
-        else:tg('sendMessage',chat_id=uid,text='Tahrirlanadigan post yo‘q. Joylash holatini administrator bilan tekshiring.')
+    if text in ('/queue',QUEUE_BUTTON,'/resume'):return queue_summary(uid)
+    if text in ('/start',START_POST_BUTTON):
+        tg('sendMessage',chat_id=uid,text='Bir yoki bir nechta telefon rasmini yuboring. Bot barcha postlarni avtomatik tayyorlaydi va joylaydi. Tasdiqlash shart emas.',reply_markup=MAIN_KEYBOARD)
         return
     if text=='/cancel':
-        if d and d['stage'] not in ('queued','publishing','uncertain','published','cancelled'):
-            retire(uid,d);d['stage']='cancelled';save(uid,d);tg('sendMessage',chat_id=uid,text='Post bekor qilindi.')
-        else:tg('sendMessage',chat_id=uid,text='Bekor qilinadigan post yo‘q.')
+        # Cancel only this user's unstarted / unsent items, not posts already sent.
+        with DB:
+            a=DB.execute("UPDATE photo_inbox SET state='cancelled' WHERE uid=? AND state='pending'",(uid,)).rowcount
+            b=DB.execute("UPDATE publications SET state='cancelled' WHERE uid=? AND state='queued'",(uid,)).rowcount
+        notify(uid,f'Navbatdagi {a+b} ta post bekor qilindi.')
         return
     if m.get('photo'):return enqueue_photo(uid,m)
-    if d and d.get('policy')==POLICY_VERSION and d.get('manual') in QUESTION_FIELDS and d['stage']=='question':
-        try:set_field(d,d['manual'],text)
-        except ValueError as e:tg('sendMessage',chat_id=uid,text=str(e));return
-        show(uid,d);return
-    tg('sendMessage',chat_id=uid,text='Rasm yuboring yoki joriy savol tugmasini tanlang. Zarur bo‘lsa /resume buyrug‘ini yuboring.')
+    notify(uid,'Telefon rasmlarini yuboring. Postlar avtomatik joylanadi.')
 
 def main():
     if not TOKEN:raise SystemExit('Set TELEGRAM_BOT_TOKEN in Railway.')
