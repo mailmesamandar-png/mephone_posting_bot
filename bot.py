@@ -644,6 +644,8 @@ def stop_all(uid):
             active+=1
         # Orphaned started entries must not survive a stop request.
         DB.execute("UPDATE photo_inbox SET state='cancelled' WHERE state='started'")
+        # A deliberate global stop ends the previous batch and its cooldown.
+        DB.execute("DELETE FROM meta WHERE key='last_publication_time'")
     for owner,d in retired:retire(owner,d)
     LOG.info('All unfinished work cancelled: pending=%d queued=%d active=%d',pending,queued,active)
     notify(uid,f'Barcha jarayonlar to‘xtatildi. {pending+queued+active} ta tugallanmagan post bekor qilindi. Joylangan postlar o‘zgarmadi.')
