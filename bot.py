@@ -65,6 +65,7 @@ def choices(d,field):
 
 def answer_label(k,x):
     labels = {'Standard':'Oddiy SIM','New':'Yangi','Used':'Ishlatilgan','Yes':'Ha','No':'Yo‘q','Other':'Boshqa','WHITE':'Oq','BLACK':'Qora','BLUE':'Ko‘k','NATURAL':'Tabiiy','GOLD':'Tilla','SILVER':'Kumush','GREEN':'Yashil','PURPLE':'Binafsha','PINK':'Pushti','RED':'Qizil','YELLOW':'Sariq','GRAY':'Kulrang','ORANGE':'To‘q sariq'}
+    if k=='color' and x!='Other': return x
     if k=='battery' and x!='Other': return x+'%'
     if k=='storage': return x+' GB'
     if k=='box': return 'Mavjud' if x=='Yes' else 'Mavjud emas'
@@ -138,9 +139,7 @@ def set_field(d,k,v):
     if k=='battery' and not 1<=v<=100: raise ValueError('Batareya holatini 1 dan 100 gacha kiriting.')
     if k=='color':
         v=str(v).strip().upper()
-        uz_colors = {answer_label('color',x).upper():x for x in COLORS[:-1]}
-        v=uz_colors.get(v.replace("'","‘").replace("’","‘"),v)
-        if not re.fullmatch(r'[A-Z][A-Z -]{0,24}',v) or v in {'OTHER','UNKNOWN','NONE','NA','N/A','NOT KNOWN','NOT SURE','UNVERIFIED','UNREADABLE','NOT AVAILABLE','UNSURE'}: raise ValueError('Telefonning haqiqiy rangini kiriting (masalan, Oq yoki WHITE).')
+        if not re.fullmatch(r'[A-Z][A-Z -]{0,24}',v) or v in {'OTHER','UNKNOWN','NONE','NA','N/A','NOT KNOWN','NOT SURE','UNVERIFIED','UNREADABLE','NOT AVAILABLE','UNSURE'}: raise ValueError('Telefonning haqiqiy rangini ingliz tilida kiriting (masalan, WHITE).')
     if k=='price' and v not in {r['id'] for r in candidates(d)}: raise ValueError('Narx ushbu telefonga mos kelmaydi.')
     if k=='model' and d.get(k)!=v: d.pop('storage',None)
     if k in ('model','storage','sim','condition') and d.get(k)!=v: d.pop('price',None)
@@ -241,7 +240,7 @@ def show(uid,d,edit_menu=False):
         if k=='price' and not opts:
             text='Narxni tasdiqlash\nMos narx topilmadi. Ma’lumotlarni tahrirlang yoki administratorga murojaat qiling.'
         else:
-            hints={'model':'Telefon modelini tanlang.', 'storage':'Xotira hajmini tanlang.', 'condition':'Telefon yangimi yoki ishlatilganmi?', 'battery':'Batareya foizini tanlang.', 'color':'Telefon rangini tanlang.', 'box':'Telefonning karobkasi mavjudmi?', 'sim':'Oddiy SIM uchun E-SIM belgisisiz narx qo‘llanadi. Faqat tekshirilgan javobni tanlang.', 'icloud':'Telefon iCloud’dan chiqarilganmi?', 'ready':'Telefon toza va sotuvga tayyormi?', 'price':'Narx telefon modeli va holatiga mosligini tekshiring. Naqd | 3/6/9/12 oylik to‘lovlar.'}
+            hints={'model':'Telefon modelini tanlang.', 'storage':'Xotira hajmini tanlang.', 'condition':'Telefon yangimi yoki ishlatilganmi?', 'battery':'Batareya foizini tanlang.', 'color':'Telefon rangini ingliz tilida tanlang.', 'box':'Telefonning karobkasi mavjudmi?', 'sim':'Oddiy SIM uchun E-SIM belgisisiz narx qo‘llanadi. Faqat tekshirilgan javobni tanlang.', 'icloud':'Telefon iCloud’dan chiqarilganmi?', 'ready':'Telefon toza va sotuvga tayyormi?', 'price':'Narx telefon modeli va holatiga mosligini tekshiring. Naqd | 3/6/9/12 oylik to‘lovlar.'}
             text=f"{TITLES[k]}\n{hints.get(k,'Tekshirilgan javobni tanlang.')}\nTayyorlik: {round(100*sum(d.get(x) is not None for x in FIELDS)/len(FIELDS))}%"
         items += [('Ma’lumotni tahrirlash',['menu']),('Bekor qilish',['cancel'])]
     else:
